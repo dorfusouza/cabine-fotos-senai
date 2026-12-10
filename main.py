@@ -19,6 +19,7 @@ import qrcode
 import cloudinary
 import cloudinary.api
 import cloudinary.uploader
+import cloudinary.utils
 from flask import Flask, render_template, send_file, Response, request, jsonify, redirect, session
 from io import BytesIO
 from PIL import Image
@@ -1095,26 +1096,29 @@ def admin_fotos_sem_evento():
                            cloudinary_ok=CLOUDINARY_CONFIGURED)
 
 
+def _cloudinary_zip_redirect(prefix: str, nome: str):
+    """O Cloudinary monta o ZIP: baixar as fotos pelo servidor estoura memória e tempo."""
+    nome = ''.join(c if c.isascii() and c.isalnum() else '_' for c in nome) or 'fotos'
+    return redirect(cloudinary.utils.download_zip_url(
+        prefixes=[prefix],
+        resource_type='image',
+        flatten_folders=True,
+        target_public_id=nome,
+        expires_at=int(time.time()) + 3600,
+    ))
+
+
 @app.route('/admin/fotos/zip')
 @require_admin
 def admin_fotos_sem_evento_zip():
+    if CLOUDINARY_CONFIGURED:
+        return _cloudinary_zip_redirect('cabinefotos/fotos/', 'fotos_sem_evento')
     buf = BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
-        if CLOUDINARY_CONFIGURED:
-            try:
-                result = cloudinary.api.resources(
-                    type='upload', prefix='cabinefotos/fotos/', max_results=500)
-                for r in result.get('resources', []):
-                    fname    = r['public_id'].split('/')[-1] + '.png'
-                    img_data = urllib.request.urlopen(r['secure_url']).read()
-                    zf.writestr(fname, img_data)
-            except Exception as e:
-                print(f" * Fotos sem evento ZIP: {e}")
-        else:
-            for fname in os.listdir(PHOTOS_DIR):
-                if fname.startswith('foto_') and fname.endswith('.png') \
-                        and os.path.isfile(os.path.join(PHOTOS_DIR, fname)):
-                    zf.write(os.path.join(PHOTOS_DIR, fname), fname)
+        for fname in os.listdir(PHOTOS_DIR):
+            if fname.startswith('foto_') and fname.endswith('.png') \
+                    and os.path.isfile(os.path.join(PHOTOS_DIR, fname)):
+                zf.write(os.path.join(PHOTOS_DIR, fname), fname)
     buf.seek(0)
     return send_file(buf, mimetype='application/zip',
                      as_attachment=True, download_name='fotos_sem_evento.zip')
@@ -1124,24 +1128,16 @@ def admin_fotos_sem_evento_zip():
 @require_admin
 def admin_evento_zip(event_id):
     ev  = event_store.load(event_id)
+    if CLOUDINARY_CONFIGURED:
+        return _cloudinary_zip_redirect(f'cabinefotos/events/{event_id}/fotos/',
+                                        ev.name if ev else 'fotos')
     buf = BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
-        if CLOUDINARY_CONFIGURED:
-            try:
-                prefix = f'cabinefotos/events/{event_id}/fotos/'
-                result = cloudinary.api.resources(type='upload', prefix=prefix, max_results=500)
-                for r in result.get('resources', []):
-                    fname    = r['public_id'].split('/')[-1] + '.png'
-                    img_data = urllib.request.urlopen(r['secure_url']).read()
-                    zf.writestr(fname, img_data)
-            except Exception as e:
-                print(f" * Event ZIP: {e}")
-        else:
-            event_dir = os.path.join(PHOTOS_DIR, event_id)
-            if os.path.exists(event_dir):
-                for fname in os.listdir(event_dir):
-                    if fname.endswith('.png'):
-                        zf.write(os.path.join(event_dir, fname), fname)
+        event_dir = os.path.join(PHOTOS_DIR, event_id)
+        if os.path.exists(event_dir):
+            for fname in os.listdir(event_dir):
+                if fname.endswith('.png'):
+                    zf.write(os.path.join(event_dir, fname), fname)
     buf.seek(0)
     zip_name = f'{ev.name.replace(" ", "_")}.zip' if ev else 'fotos.zip'
     return send_file(buf, mimetype='application/zip',
